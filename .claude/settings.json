@@ -5,7 +5,10 @@
       "Bash(python app.py)",
       "Bash(kill %1)",
       "Bash(wait)",
-      "WebSearch"
+      "WebSearch",
+      "Bash(pip install *)",
+      "Bash(pip list *)",
+      "Bash(conda install *)"
     ]
   }
 }

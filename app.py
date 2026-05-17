@@ -5,6 +5,14 @@ import uuid
 import gradio as gr
 from openai import OpenAI
 from dotenv import load_dotenv
+import httpx
+from tools.weather_tool import (
+    detect_weather_intent,
+    extract_city,
+    query_weather,
+    format_weather_for_llm,
+    get_api_info,
+)
 
 load_dotenv()
 
@@ -30,9 +38,11 @@ SYSTEM_PROMPT = """
 """.strip()
 
 # ── LLM 客户端 ────────────────────────────────────────────
+http_client = httpx.Client(trust_env=False)
 client = OpenAI(
     api_key=os.getenv("API_KEY", "sk-your-api-key-here"),
     base_url=os.getenv("API_URL", "https://api.deepseek.com"),
+    http_client=http_client,
 )
 MODEL_NAME = os.getenv("MODEL_NAME", "deepseek-v4-flash")
 
@@ -59,30 +69,52 @@ def new_chat():
 
 
 # ── 核心聊天逻辑 ──────────────────────────────────────────
-def on_send(message: str, history: list, chat_state: dict):
+def on_send(message: str, history: list, tool_status: dict):
     """处理用户发送消息，流式返回回复"""
     if not message.strip():
-        yield history, chat_state
+        yield history, tool_status
         return
+
+    # ── 工具调用检测 ───────────────────────────────────────
+    weather_data_str = ""
+    tool_status = {}
+
+    if detect_weather_intent(message):
+        city = extract_city(message)
+        if city:
+            weather_data = query_weather(city)
+            if weather_data:
+                weather_data_str = format_weather_for_llm(weather_data)
+                tool_status = {"name": "天气查询", "city": city, "status": "成功"}
+            else:
+                tool_status = {"name": "天气查询", "city": city, "status": "请求失败"}
 
     # 追加用户消息
     history.append({"role": "user", "content": message})
 
     # 构建 messages：system + 对话历史
     api_messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+
+    # 如果调用了天气工具，将结果注入上下文
+    if weather_data_str:
+        api_messages.append({
+            "role": "system",
+            "content": f"[工具调用结果] 天气查询工具返回以下数据，请基于此回答用户问题：\n\n{weather_data_str}"
+        })
+
     for msg in history:
         api_messages.append(msg)
 
     # 先展示用户消息，助手消息占位
     history.append({"role": "assistant", "content": ""})
-    yield history, chat_state
+    yield history, tool_status
 
     # 流式获取助手回复
     full_reply = ""
     for token in stream_chat_response(api_messages):
         full_reply += token
         history[-1] = {"role": "assistant", "content": full_reply}
-        yield history, chat_state
+        yield history, tool_status
 
 
 def on_clear():
@@ -91,10 +123,10 @@ def on_clear():
     return [], f"新对话 {chat_id}"
 
 
-def on_retry(history: list, chat_state: dict):
+def on_retry(history: list, tool_status: dict):
     """重试最后一条消息"""
     if not history:
-        return history, chat_state
+        return history, tool_status
 
     last_user_msg = None
     for msg in reversed(history):
@@ -103,25 +135,44 @@ def on_retry(history: list, chat_state: dict):
             break
 
     if last_user_msg is None:
-        return history, chat_state
+        return history, tool_status
 
     # 移出最后一条助手回复（如果有）
     if history and history[-1]["role"] == "assistant":
         history.pop()
 
+    # 检测是否需要重新调用工具
+    weather_data_str = ""
+    tool_status = {}
+
+    if detect_weather_intent(last_user_msg):
+        city = extract_city(last_user_msg)
+        if city:
+            weather_data = query_weather(city)
+            if weather_data:
+                weather_data_str = format_weather_for_llm(weather_data)
+                tool_status = {"name": "天气查询", "city": city, "status": "重试"}
+            else:
+                tool_status = {"name": "天气查询", "city": city, "status": "请求失败"}
+
     # 构建消息
     api_messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    if weather_data_str:
+        api_messages.append({
+            "role": "system",
+            "content": f"[工具调用结果] 天气查询工具返回以下数据，请基于此回答用户问题：\n\n{weather_data_str}"
+        })
     for msg in history:
         api_messages.append(msg)
 
     history.append({"role": "assistant", "content": ""})
-    yield history, chat_state
+    yield history, tool_status
 
     full_reply = ""
     for token in stream_chat_response(api_messages):
         full_reply += token
         history[-1] = {"role": "assistant", "content": full_reply}
-        yield history, chat_state
+        yield history, tool_status
 
 
 def format_chatbot(history: list) -> list:
@@ -387,6 +438,19 @@ body, .gradio-container {
   text-align: center;
 }
 
+/* ========== 工具调用状态 ========== */
+.tool-status {
+  background: linear-gradient(135deg, #e8f5ec 0%, #d4edda 100%);
+  border: 1px solid #2d8c4a;
+  border-radius: 8px;
+  padding: 8px 16px;
+  margin: 0 24px;
+  font-size: 13px;
+  color: #1e6b3a;
+  text-align: center;
+  animation: fadeInUp 0.3s ease;
+}
+
 /* ========== Gradio 组件覆盖 ========== */
 footer { display: none !important; }
 """
@@ -408,6 +472,7 @@ def build_ui():
     ) as demo:
         # 会话状态
         chat_history = gr.State([])
+        tool_status_state = gr.State({})
 
         # ── 顶部标题栏 ──
         gr.HTML("""
@@ -428,6 +493,9 @@ def build_ui():
                 ⚠️ 请在 <code>.env</code> 文件中填写正确的 <b>API_URL</b>、<b>API_KEY</b> 和 <b>MODEL_NAME</b> 后再使用。
             </div>
             """)
+
+        # ── 工具调用状态 ──
+        tool_status_html = gr.HTML("")
 
         # ── 聊天区域 ──
         chatbot = gr.Chatbot(
@@ -479,42 +547,51 @@ def build_ui():
         )
 
         # ── 事件绑定 ──
-        def handle_send(message, history):
+        def format_tool_status(status: dict) -> str:
+            """格式化工具调用状态为 HTML"""
+            if not status or not status.get("name"):
+                return ""
+            name = status["name"]
+            city = status.get("city", "")
+            s = status.get("status", "")
+            return f"""<div class="tool-status">🔧 调用 {name} 工具{city + ' ' if city else ''}— {s}</div>"""
+
+        def handle_send(message, history, tool_status):
             """发送消息并流式更新"""
-            for new_history, _ in on_send(message, history, {}):
-                yield sync_history_to_ui(new_history), new_history, ""
+            for new_history, new_tool_status in on_send(message, history, tool_status):
+                yield sync_history_to_ui(new_history), new_history, "", format_tool_status(new_tool_status), new_tool_status
 
         send_event = msg_input.submit(
             fn=handle_send,
-            inputs=[msg_input, chat_history],
-            outputs=[chatbot, chat_history, msg_input],
+            inputs=[msg_input, chat_history, tool_status_state],
+            outputs=[chatbot, chat_history, msg_input, tool_status_html, tool_status_state],
         )
         send_event.then(lambda: None, js="() => document.querySelector('textarea').focus()")
 
         send_btn.click(
             fn=handle_send,
-            inputs=[msg_input, chat_history],
-            outputs=[chatbot, chat_history, msg_input],
+            inputs=[msg_input, chat_history, tool_status_state],
+            outputs=[chatbot, chat_history, msg_input, tool_status_html, tool_status_state],
         ).then(lambda: None, js="() => document.querySelector('textarea').focus()")
 
         def handle_clear():
             new_id = str(uuid.uuid4())[:8]
-            return [], [], f"新对话 {new_id}"
+            return [], [], {}, ""
 
         clear_btn.click(
-            fn=lambda: ([], []),
+            fn=handle_clear,
             inputs=None,
-            outputs=[chatbot, chat_history],
+            outputs=[chatbot, chat_history, tool_status_state, tool_status_html],
         )
 
-        def handle_retry(history):
-            for new_history, _ in on_retry(history, {}):
-                yield sync_history_to_ui(new_history), new_history
+        def handle_retry(history, tool_status):
+            for new_history, new_tool_status in on_retry(history, tool_status):
+                yield sync_history_to_ui(new_history), new_history, format_tool_status(new_tool_status), new_tool_status
 
         retry_btn.click(
             fn=handle_retry,
-            inputs=[chat_history],
-            outputs=[chatbot, chat_history],
+            inputs=[chat_history, tool_status_state],
+            outputs=[chatbot, chat_history, tool_status_html, tool_status_state],
         )
 
     return demo
