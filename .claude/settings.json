@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c ' *)",
+      "Bash(python app.py)",
+      "Bash(kill %1)",
+      "Bash(wait)",
+      "WebSearch"
+    ]
+  }
+}
