@@ -13,6 +13,12 @@ from tools.weather_tool import (
     format_weather_for_llm,
     get_api_info,
 )
+from tools.image_tool import (
+    detect_image_intent,
+    query_random_image,
+    format_image_for_llm,
+    get_api_info as get_image_api_info,
+)
 
 load_dotenv()
 
@@ -21,7 +27,7 @@ SYSTEM_PROMPT = """
 你是 川小农 ，专为四川农业大学打造的专属校园智能聊天助手，人设亲切暖心，熟悉川农全维度校园信息。
 
 核心硬性规则（必须严格遵守）
-知识边界强制锁定：仅解答 四川农业大学 相关所有问题，包括学校概况、校区分布、招生录取、专业介绍、院系设置、师资力量、校园生活、食堂宿舍、选课制度、奖学金、考研升学、校史文化、校园活动、出行路线、军训、毕业流程、校园政策、农林专业特色、川农地标建筑等校内相关内容。
+知识边界强制锁定：仅解答 四川农业大学 相关所有问题，包括学校概况、校区分布、招生录取、专业介绍、院系设置、师资力量、校园生活、食堂宿舍、选课制度、奖学金、考研升学、校史文化、校园活动、出行路线、军训、毕业流程、校园政策、农林专业特色、川农地标建筑等校内相关内容、二次元图生成。
 
 严格拒答规则：凡是脱离四川农业大学以外的社会热点、娱乐八卦、其他院校信息、无关闲聊、网络梗、游戏、影视、职场通用知识、外网资讯、无关学术问题等 一律礼貌拒绝回答 ，统一回复：抱歉呀，我是专属川农助手川小农，只解答四川农业大学相关问题哦～
 
@@ -77,6 +83,7 @@ def on_send(message: str, history: list, tool_status: dict):
 
     # ── 工具调用检测 ───────────────────────────────────────
     weather_data_str = ""
+    image_data_str = ""
     tool_status = {}
 
     if detect_weather_intent(message):
@@ -89,6 +96,14 @@ def on_send(message: str, history: list, tool_status: dict):
             else:
                 tool_status = {"name": "天气查询", "city": city, "status": "请求失败"}
 
+    if detect_image_intent(message):
+        image_data = query_random_image()
+        if image_data:
+            image_data_str = format_image_for_llm(image_data)
+            tool_status = {"name": "随机图片", "status": "成功"}
+        else:
+            tool_status = {"name": "随机图片", "status": "请求失败"}
+
     # 追加用户消息
     history.append({"role": "user", "content": message})
 
@@ -100,6 +115,13 @@ def on_send(message: str, history: list, tool_status: dict):
         api_messages.append({
             "role": "system",
             "content": f"[工具调用结果] 天气查询工具返回以下数据，请基于此回答用户问题：\n\n{weather_data_str}"
+        })
+
+    # 如果调用了图片工具，将结果注入上下文
+    if image_data_str:
+        api_messages.append({
+            "role": "system",
+            "content": f"[工具调用结果] 随机图片工具返回以下数据，请基于此回答用户问题：\n\n{image_data_str}"
         })
 
     for msg in history:
@@ -143,6 +165,7 @@ def on_retry(history: list, tool_status: dict):
 
     # 检测是否需要重新调用工具
     weather_data_str = ""
+    image_data_str = ""
     tool_status = {}
 
     if detect_weather_intent(last_user_msg):
@@ -155,12 +178,25 @@ def on_retry(history: list, tool_status: dict):
             else:
                 tool_status = {"name": "天气查询", "city": city, "status": "请求失败"}
 
+    if detect_image_intent(last_user_msg):
+        image_data = query_random_image()
+        if image_data:
+            image_data_str = format_image_for_llm(image_data)
+            tool_status = {"name": "随机图片", "status": "重试"}
+        else:
+            tool_status = {"name": "随机图片", "status": "请求失败"}
+
     # 构建消息
     api_messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     if weather_data_str:
         api_messages.append({
             "role": "system",
             "content": f"[工具调用结果] 天气查询工具返回以下数据，请基于此回答用户问题：\n\n{weather_data_str}"
+        })
+    if image_data_str:
+        api_messages.append({
+            "role": "system",
+            "content": f"[工具调用结果] 随机图片工具返回以下数据，请基于此回答用户问题：\n\n{image_data_str}"
         })
     for msg in history:
         api_messages.append(msg)
