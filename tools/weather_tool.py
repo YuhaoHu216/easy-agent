@@ -3,23 +3,46 @@
 使用 requests 和 BeautifulSoup (bs4) 解析 API 文档页面，
 并调用天气 API 获取城市天气数据。
 """
+
 import re
 import json
 import requests
 from typing import Optional
 
+from tools.base_tool import BaseTool, ToolResult
 
 # ── 天气 API 配置 ────────────────────────────────────────────
 WEATHER_API_URL = "https://api.52vmy.cn/api/query/tian"
 WEATHER_DOC_URL = "https://api.52vmy.cn/doc/query/tian.html"
 
+# ── 天气相关关键词 ──────────────────────────────────────────
+WEATHER_KEYWORDS = [
+    "天气", "下雨", "温度", "气温", "刮风", "风力", "风大",
+    "湿度", "空气质量", "pm2.5", "雾霾", "晴天", "阴天",
+    "多云", "暴雨", "台风", "下雪", "紫外线", "穿衣",
+    "热不热", "冷不冷", "会不会下雨", "带伞", "限行",
+    "出行指数", "旅游指数", "洗车指数", "运动指数",
+    "感冒指数", "舒适度", "能见度",
+]
+
+# ── 常见城市名 ──────────────────────────────────────────────
+COMMON_CITIES = [
+    "北京", "上海", "广州", "深圳", "杭州", "成都", "武汉",
+    "南京", "西安", "重庆", "长沙", "天津", "苏州", "郑州",
+    "青岛", "大连", "厦门", "福州", "合肥", "济南", "哈尔滨",
+    "沈阳", "昆明", "贵阳", "南宁", "拉萨", "乌鲁木齐", "呼和浩特",
+    "石家庄", "太原", "兰州", "银川", "西宁", "长春", "南昌",
+    "海口", "三亚", "雅安", "都江堰", "温江",
+]
+
+
+# ── 底层函数（保持向后兼容）────────────────────────────────
 
 def parse_api_doc() -> dict:
     """使用 BeautifulSoup 解析 API 文档页面，提取接口信息"""
     try:
         from bs4 import BeautifulSoup
     except ImportError:
-        # bs4 未安装时，直接返回已知的 API 信息
         return {
             "api_url": WEATHER_API_URL,
             "method": "GET",
@@ -32,11 +55,9 @@ def parse_api_doc() -> dict:
         resp.encoding = "utf-8"
         soup = BeautifulSoup(resp.text, "html.parser")
 
-        # 提取接口地址
         url_el = soup.select_one(".url[data-clipboard-text]")
         api_url = url_el.get("data-clipboard-text", WEATHER_API_URL) if url_el else WEATHER_API_URL
 
-        # 提取请求方式
         method = "GET"
         for p in soup.select(".simpleTable"):
             text = p.get_text(strip=True)
@@ -99,19 +120,6 @@ def format_weather_for_llm(data: dict) -> str:
     return "\n".join(lines)
 
 
-# ── 天气意图识别 ──────────────────────────────────────────────
-
-# 天气相关关键词
-WEATHER_KEYWORDS = [
-    "天气", "下雨", "温度", "气温", "刮风", "风力", "风大",
-    "湿度", "空气质量", "pm2.5", "雾霾", "晴天", "阴天",
-    "多云", "暴雨", "台风", "下雪", "紫外线", "穿衣",
-    "热不热", "冷不冷", "会不会下雨", "带伞", "限行",
-    "出行指数", "旅游指数", "洗车指数", "运动指数",
-    "感冒指数", "舒适度", "能见度",
-]
-
-
 def detect_weather_intent(message: str) -> bool:
     """检测用户消息是否包含天气查询意图"""
     return any(kw in message for kw in WEATHER_KEYWORDS)
@@ -119,21 +127,10 @@ def detect_weather_intent(message: str) -> bool:
 
 def extract_city(message: str) -> Optional[str]:
     """从用户消息中提取城市名称"""
-
-    # 先尝试从常见城市名中匹配（最准确）
-    common_cities = [
-        "北京", "上海", "广州", "深圳", "杭州", "成都", "武汉",
-        "南京", "西安", "重庆", "长沙", "天津", "苏州", "郑州",
-        "青岛", "大连", "厦门", "福州", "合肥", "济南", "哈尔滨",
-        "沈阳", "昆明", "贵阳", "南宁", "拉萨", "乌鲁木齐", "呼和浩特",
-        "石家庄", "太原", "兰州", "银川", "西宁", "长春", "南昌",
-        "海口", "三亚", "雅安", "都江堰", "温江",
-    ]
-    for city in common_cities:
+    for city in COMMON_CITIES:
         if city in message:
             return city
 
-    # 正则提取（带前后缀清洗）
     patterns = [
         r"(.+?)的天气",
         r"(.+?)天气",
@@ -148,7 +145,6 @@ def extract_city(message: str) -> Optional[str]:
         r"(?:在|去)(.+?)(?:天气|的)",
     ]
 
-    # 常见前缀/后缀需要去除
     prefixes = ["今天", "明天", "后天", "查询", "查一下", "查", "看下", "看一下"]
     suffixes = ["那边", "那里", "怎么样", "如何"]
 
@@ -178,3 +174,39 @@ def get_api_info() -> dict:
     if _api_info is None:
         _api_info = parse_api_doc()
     return _api_info
+
+
+# ── 工具类（实现 BaseTool 接口）────────────────────────────
+
+class WeatherTool(BaseTool):
+    name = "天气查询"
+    description = "查询指定城市的实时天气信息"
+
+    def detect_intent(self, message: str) -> bool:
+        return detect_weather_intent(message)
+
+    def execute(self, message: str) -> ToolResult:
+        city = extract_city(message)
+        if not city:
+            return ToolResult(
+                name=self.name,
+                success=False,
+                status="未识别城市",
+                context="",
+            )
+        data = query_weather(city)
+        if data:
+            context = format_weather_for_llm(data)
+            return ToolResult(
+                name=self.name,
+                success=True,
+                status=f"{city} — 成功",
+                context=context,
+                data=data,
+            )
+        return ToolResult(
+            name=self.name,
+            success=False,
+            status=f"{city} — 请求失败",
+            context="",
+        )

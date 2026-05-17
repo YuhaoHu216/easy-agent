@@ -2,14 +2,26 @@
 随机图片工具模块
 调用维梦API获取随机高清动漫图片。
 """
+
 import requests
 from typing import Optional
 
+from tools.base_tool import BaseTool, ToolResult
 
 # ── 图片 API 配置 ────────────────────────────────────────────
 IMAGE_API_URL = "https://api.52vmy.cn/api/img/tu/man"
 IMAGE_DOC_URL = "https://api.52vmy.cn/doc/img/tu/man.html"
 
+# ── 图片意图关键词 ──────────────────────────────────────────
+IMAGE_KEYWORDS = [
+    "来张图", "来张图片", "随机图片", "动漫图片", "二次元图片",
+    "随机动漫", "动漫图", "二次元图", "来张动漫", "来张二次元",
+    "美图", "图片", "来图", "给我张图", "给张图", "给个图",
+    "来一张图", "随机一张", "来张好看的", "来张动漫图",
+]
+
+
+# ── 底层函数（保持向后兼容）────────────────────────────────
 
 def parse_api_doc() -> dict:
     """使用 BeautifulSoup 解析 API 文档页面，提取接口信息"""
@@ -76,16 +88,6 @@ def format_image_for_llm(data: dict) -> str:
 并向用户说明这是为您随机获取的一张高清动漫图片。"""
 
 
-# ── 图片意图识别 ──────────────────────────────────────────────
-
-IMAGE_KEYWORDS = [
-    "来张图", "来张图片", "随机图片", "动漫图片", "二次元图片",
-    "随机动漫", "动漫图", "二次元图", "来张动漫", "来张二次元",
-    "美图", "图片", "来图", "给我张图", "给张图", "给个图",
-    "来一张图", "随机一张", "来张好看的", "来张动漫图",
-]
-
-
 def detect_image_intent(message: str) -> bool:
     """检测用户消息是否包含获取随机图片的意图"""
     return any(kw in message for kw in IMAGE_KEYWORDS)
@@ -101,3 +103,31 @@ def get_api_info() -> dict:
     if _api_info is None:
         _api_info = parse_api_doc()
     return _api_info
+
+
+# ── 工具类（实现 BaseTool 接口）────────────────────────────
+
+class ImageTool(BaseTool):
+    name = "随机图片"
+    description = "获取随机高清动漫图片"
+
+    def detect_intent(self, message: str) -> bool:
+        return detect_image_intent(message)
+
+    def execute(self, message: str) -> ToolResult:
+        data = query_random_image()
+        if data:
+            context = format_image_for_llm(data)
+            return ToolResult(
+                name=self.name,
+                success=True,
+                status="成功",
+                context=context,
+                data=data,
+            )
+        return ToolResult(
+            name=self.name,
+            success=False,
+            status="请求失败",
+            context="",
+        )
